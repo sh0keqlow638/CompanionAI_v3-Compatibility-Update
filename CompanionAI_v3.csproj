@@ -10,20 +10,24 @@
     <!-- Release 빌드 시 PDB 비생성 (스택 트레이스에 소스 경로 노출 방지) -->
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
-    <!-- UMM 폴더로 직접 빌드 -->
-    <OutputPath>$(LOCALAPPDATA)Low\Owlcat Games\Warhammer 40000 Rogue Trader\UnityModManager\CompanionAI_v3\</OutputPath>
+    <!-- Build into the isolated desktop workspace. -->
+    <OutputPath>..\build\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
   <PropertyGroup>
     <!-- Rogue Trader install path -->
-    <GamePath>C:\Program Files (x86)\Steam\steamapps\common\Warhammer 40,000 Rogue Trader</GamePath>
+    <GamePath Condition="'$(GamePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Warhammer 40,000 Rogue Trader</GamePath>
     <ManagedPath>$(GamePath)\WH40KRT_Data\Managed</ManagedPath>
     <ModManagerPath>$(LOCALAPPDATA)Low\Owlcat Games\Warhammer 40000 Rogue Trader\UnityModManager</ModManagerPath>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- Unity Engine -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net481" Version="1.0.3">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <Reference Include="UnityEngine">
       <HintPath>$(ManagedPath)\UnityEngine.dll</HintPath>
       <Private>False</Private>
@@ -111,7 +115,9 @@
     </PackageReference>
 
     <!-- Json -->
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
 
   <!-- Info.json 자동 복사 -->

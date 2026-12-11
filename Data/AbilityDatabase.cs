@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Kingmaker.Blueprints;
 using Kingmaker.ElementsSystem;
 using Kingmaker.EntitySystem.Entities;
@@ -999,6 +1000,7 @@ namespace CompanionAI_v3.Data
 
         // ★ v3.117.11: DB miss 한 번씩만 로그하기 위한 cache (per-session)
         private static readonly System.Collections.Generic.HashSet<string> _dbMissLoggedGuids = new System.Collections.Generic.HashSet<string>();
+        private static readonly Dictionary<string, bool> _healActionCache = new Dictionary<string, bool>();
 
         /// <summary>
         /// ★ v3.7.30: 블루프린트 속성 기반 완전 자동 타이밍 감지
@@ -1118,8 +1120,8 @@ namespace CompanionAI_v3.Data
                     if (HasActionOfType<WarhammerContextActionRestoreActionPoints>(actions))
                         return AbilityTiming.PostFirstAction;
 
-                    // 힐링 액션 → Healing
-                    if (HasActionOfType<ContextActionHealTarget>(actions))
+                    // Nested heal actions must remain in the healing path so heal thresholds apply.
+                    if (HasHealingAction(ability, actions))
                         return AbilityTiming.Healing;
 
                     // 부활 액션 → Healing (사망 타겟 가능 + 힐링)
@@ -1266,6 +1268,54 @@ namespace CompanionAI_v3.Data
         {
             if (actions == null) return false;
             return actions.Any(a => a is T);
+        }
+
+        private static bool HasHealingAction(AbilityData ability, GameAction[] actions)
+        {
+            if (actions == null) return false;
+
+            string guid = GetGuid(ability);
+            if (!string.IsNullOrEmpty(guid) && _healActionCache.TryGetValue(guid, out bool cached))
+                return cached;
+
+            bool hasHealingAction = ContainsHealingAction(actions);
+            if (!string.IsNullOrEmpty(guid))
+                _healActionCache[guid] = hasHealingAction;
+
+            return hasHealingAction;
+        }
+
+        private static bool ContainsHealingAction(GameAction[] actions)
+        {
+            if (actions == null) return false;
+
+            foreach (var action in actions)
+            {
+                if (action == null) continue;
+                if (action is ContextActionHealTarget) return true;
+
+                var actionType = action.GetType();
+                foreach (string fieldName in new[] { "Actions", "Succeed", "Failed" })
+                {
+                    try
+                    {
+                        var field = actionType.GetField(fieldName,
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var actionList = field?.GetValue(action);
+                        var nestedActions = actionList?.GetType().GetField("Actions",
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                            ?.GetValue(actionList) as GameAction[];
+
+                        if (ContainsHealingAction(nestedActions)) return true;
+                    }
+                    catch
+                    {
+                        // An unrecognized action container does not affect classification.
+                    }
+                }
+            }
+
+            return false;
         }
 
         #endregion

@@ -70,7 +70,7 @@ namespace CompanionAI_v3.GameInterface
             try
             {
                 var bp = ability.Blueprint;
-                return bp != null && IsPsychicAbility(ability) && bp.VeilThicknessPointsToAdd >= 3;
+                return bp != null && IsPsychicAbility(ability) && bp.GetVeilThicknessPointsToAdd() >= 3;
             }
             catch (Exception ex)
             {
@@ -89,7 +89,7 @@ namespace CompanionAI_v3.GameInterface
             {
                 var bp = ability.Blueprint;
                 if (bp == null || !IsPsychicAbility(ability)) return false;
-                int veilAdd = bp.VeilThicknessPointsToAdd;
+                int veilAdd = bp.GetVeilThicknessPointsToAdd();
                 return veilAdd > 0 && veilAdd < 3;
             }
             catch (Exception ex)
@@ -107,7 +107,7 @@ namespace CompanionAI_v3.GameInterface
             if (ability == null || !IsPsychicAbility(ability)) return 0;
             try
             {
-                return ability.Blueprint?.VeilThicknessPointsToAdd ?? 0;
+                return ability.Blueprint?.GetVeilThicknessPointsToAdd() ?? 0;
             }
             // ★ v3.13.0: 안전한 기본값 — 3 (Major psychic 수준 → 사용 억제)
             catch (Exception ex)

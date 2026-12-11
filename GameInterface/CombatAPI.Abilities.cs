@@ -622,7 +622,7 @@ namespace CompanionAI_v3.GameInterface
                 }
 
                 // 게임의 Charge 경로 계산 API 사용
-                var path = PathfindingService.Instance.FindPathChargeTB_Blocking(
+                var path = TurnBasedPathfindingService.Instance.FindPathChargeTB_Blocking(
                     agent,
                     unit.Position,
                     targetPosition,

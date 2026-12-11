@@ -30,17 +30,11 @@ namespace CompanionAI_v3.Planning.Plans
             ref bool didPlanAttack,
             ref float remainingAP)
         {
-            var firstMoveAction = CollectionHelper.FirstOrDefault(actions, a => a.Type == ActionType.Move);
-            UnityEngine.Vector3 validationPosition;
-            bool hasMoveForValidation = firstMoveAction?.MoveDestination != null;
-
-            if (hasMoveForValidation)
-                validationPosition = firstMoveAction.MoveDestination.Value;
-            else
-                validationPosition = situation.Unit.Position;
-
-            // ★ v3.9.10: 게임 API (CanTargetFromPosition) 사용 — Analyzer와 동일한 LOS 검증
-            // 기존 CanReachTargetFromPosition은 LosCalculations.HasLos() 사용 → 게임 API와 결과 불일치
+            // Validate attacks in their execution order. A move can be planned after
+            // an attack (for repositioning), so applying the first move destination
+            // to every attack incorrectly rejects earlier attacks as TargetTooClose
+            // or out of range.
+            var validationPosition = situation.Unit.Position;
             var validationNode = validationPosition.GetNearestNodeXZ() as CustomGridNodeBase;
             var invalidAttacks = new List<PlannedAction>();
 
@@ -52,6 +46,21 @@ namespace CompanionAI_v3.Planning.Plans
 
             foreach (var action in actions)
             {
+                if (action.Type == ActionType.Move)
+                {
+                    UnityEngine.Vector3? movePosition = action.MoveDestination ?? action.Target?.Point;
+                    if (movePosition.HasValue)
+                    {
+                        var moveNode = movePosition.Value.GetNearestNodeXZ() as CustomGridNodeBase;
+                        if (moveNode != null)
+                        {
+                            validationPosition = movePosition.Value;
+                            validationNode = moveNode;
+                        }
+                    }
+                    continue;
+                }
+
                 if (action.Type != ActionType.Attack && action.Type != ActionType.Debuff) continue;
                 if (action.Ability == null) continue;
 
@@ -63,7 +72,7 @@ namespace CompanionAI_v3.Planning.Plans
                 {
                     invalidAttacks.Add(action);
                     Log.Planning.Warn($"[{RoleName}] Attack validation FAILED: {action.Ability.Name} -> {targetEntity.CharacterName} " +
-                        $"({reason}, from {(hasMoveForValidation ? "move destination" : "current position")})");
+                        $"({reason}, from {(validationPosition == situation.Unit.Position ? "current position" : "position after planned move")})");
                 }
             }
 
@@ -154,6 +163,20 @@ namespace CompanionAI_v3.Planning.Plans
                     shouldMoveBeforeAttack = true;
                     if (eval.MoveDestination.HasValue)
                     {
+                        float distanceToDestination = Vector3.Distance(
+                            situation.Unit.Position, eval.MoveDestination.Value);
+                        if (CombatAPI.MetersToTiles(distanceToDestination) < 0.5f)
+                        {
+                            // Position search may return the current tile as its best result.
+                            // Reuse its targetability calculation without issuing a no-op move.
+                            RecalculateHittableFromDestination(situation, eval.MoveDestination.Value);
+                            shouldMoveBeforeAttack = false;
+                            if (Main.IsDebugEnabled)
+                                Log.Planning.Debug($"[{RoleName}] Tactical MoveToAttack skipped: already at best tile " +
+                                    $"(hittable={situation.HittableEnemies.Count})");
+                            break;
+                        }
+
                         // HittableEnemies 재계산
                         RecalculateHittableFromDestination(situation, eval.MoveDestination.Value);
                         Log.Planning.Info($"[{RoleName}] TacticalStrategy: MoveToAttack → ({eval.MoveDestination.Value.x:F1},{eval.MoveDestination.Value.z:F1}), hittable={eval.ExpectedHittableCount}");

@@ -73,7 +73,6 @@ namespace CompanionAI_v3.Analysis
         // Phase 2a: cap 20 → 50. 기존 cap 은 efficiency≥4 부터 모든 신호 묻어버림 (eff=4 dmg/AP 도 흔함).
         // cap 50 = efficiency≤10 (10 dmg/AP) 까지 비례 — 고효율 단발 vs 저효율 다발 차이가 살아남.
         private const float ENEMY_KILL_EFFICIENCY_CAP = 50f;
-        private const float ENEMY_MULTI_KILL_BONUS = 20f;
         private const float ENEMY_AOE_CLUSTER_BONUS = 10f;
         // Phase 2a: Overkill 패널티 — 비싼 시퀀스가 HP 대비 과한 데미지면 자원 낭비.
         //   ratio = TotalDamage / HP. 2x 까지는 무료 (margin), 그 이상은 (ratio-2) × RATE.
@@ -555,27 +554,6 @@ namespace CompanionAI_v3.Analysis
                                 killBonus -= overkillPenalty;
                                 if (Main.IsDebugEnabled)
                                     Log.Analysis.Debug($"[TargetScorer] {target.CharacterName}: -{overkillPenalty:F0} overkill ({overkillRatio:F1}x ratio, AP={killSequence.APCost})");
-                            }
-                        }
-
-                        // ★ v3.5.83: AOE 다중 킬 보너스
-                        // AOE 1능력으로 킬 가능하면, 패턴 내 다른 적까지 동시 킬 가능성 평가
-                        if (killSequence.Abilities.Count == 1 && AbilityDatabase.IsAoE(killSequence.Abilities[0]))
-                        {
-                            var aoeAbility = killSequence.Abilities[0];
-                            int totalInPattern = CombatAPI.CountEnemiesInPattern(
-                                aoeAbility,
-                                target.Position,
-                                situation.Unit.Position,
-                                situation.Enemies);
-
-                            int additionalTargets = Math.Max(0, totalInPattern - 1);
-                            if (additionalTargets > 0)
-                            {
-                                // 추가 킬당 +20점 보너스
-                                float multiKillBonus = additionalTargets * ENEMY_MULTI_KILL_BONUS;
-                                killBonus += multiKillBonus;
-                                Log.Analysis.Debug($"[TargetScorer] {target.CharacterName}: +{multiKillBonus:F0} AOE multi-kill ({additionalTargets} additional targets)");
                             }
                         }
 

@@ -108,6 +108,9 @@ namespace CompanionAI_v3.GameInterface
         // 예측 예외 1회 경고용 — (0,0,0) 반환을 호출자들이 "데미지 0"과 구분하지 못하므로
         // 게임 업데이트로 예측 API 가 깨지면 AI 전체가 무음 열화됨. 기본 로그 레벨에서 최소 1회 노출.
         private static bool _damagePredictionFailureWarned;
+        // 일부 blueprint는 현재 무기 컨텍스트 없이 예측을 요청하면 게임 측 계산기가
+        // 예외/음수 피해를 반복 기록한다. 실패한 ability는 전투 계획에서 재호출하지 않는다.
+        private static readonly HashSet<string> _invalidDamagePredictionAbilities = new HashSet<string>();
 
         /// <summary>
         /// ★ v3.0.1: 게임 API를 사용한 정확한 데미지 예측
@@ -120,6 +123,10 @@ namespace CompanionAI_v3.GameInterface
             if (ability == null || target == null)
                 return (0, 0, 0);
 
+            string abilityKey = ability.Blueprint?.AssetGuid?.ToString() ?? ability.Name ?? "";
+            if (!string.IsNullOrEmpty(abilityKey) && _invalidDamagePredictionAbilities.Contains(abilityKey))
+                return (0, 0, 0);
+
             try
             {
                 var caster = ability.Caster as BaseUnitEntity;
@@ -129,10 +136,20 @@ namespace CompanionAI_v3.GameInterface
                 var prediction = ability.GetDamagePrediction(target, caster.Position, null);
                 if (prediction == null) return (0, 0, 0);
 
+                if (prediction.MinDamage < 0 || prediction.MaxDamage < 0 ||
+                    prediction.MaxDamage < prediction.MinDamage)
+                {
+                    if (!string.IsNullOrEmpty(abilityKey)) _invalidDamagePredictionAbilities.Add(abilityKey);
+                    Log.Engine.Warn($"[CombatAPI] Invalid damage prediction for '{ability.Name}' " +
+                        $"({prediction.MinDamage}..{prediction.MaxDamage}); disabling repeated estimates for this ability");
+                    return (0, 0, 0);
+                }
+
                 return (prediction.MinDamage, prediction.MaxDamage, prediction.Penetration);
             }
             catch (Exception ex)
             {
+                if (!string.IsNullOrEmpty(abilityKey)) _invalidDamagePredictionAbilities.Add(abilityKey);
                 if (!_damagePredictionFailureWarned)
                 {
                     _damagePredictionFailureWarned = true;

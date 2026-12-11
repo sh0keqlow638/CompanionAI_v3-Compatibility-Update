@@ -417,8 +417,13 @@ namespace CompanionAI_v3.Planning.Plans
                 {
                     for (int i = 0; i < attacks.Count; i++)
                     {
-                        float apCost = CombatAPI.GetAbilityAPCost(attacks[i]);
-                        if (apCost < cheapestAttackAP) cheapestAttackAP = apCost;
+                        // CalculateActionPointCost may return the game's -99 sentinel for
+                        // a bonus-use attack. Reserving that raw value adds 99 AP back to
+                        // remainingAP and makes the fallback phase queue a pile of buffs.
+                        float apCost = CombatAPI.GetEffectiveAPCost(attacks[i]);
+                        if (apCost >= 0f && apCost <= situation.CurrentAP + 0.001f
+                            && apCost < cheapestAttackAP)
+                            cheapestAttackAP = apCost;
                     }
                 }
                 if (cheapestAttackAP < float.MaxValue)
@@ -478,6 +483,19 @@ namespace CompanionAI_v3.Planning.Plans
                     actions.Add(allyBuffAction);
                     Log.Planning.Info($"[DPS] Phase 4.1: Ally buff planned - {allyBuffAction.Ability?.Name} -> {(allyBuffAction.Target?.Entity as BaseUnitEntity)?.CharacterName ?? "unknown"}");
                 }
+
+                // DPS plans also need to consider point-target buffs that affect
+                // multiple nearby allies; this phase previously existed only in
+                // SupportPlan, so DPS casters silently skipped their group buffs.
+                int nearbyAllies = situation.Allies.Count(a =>
+                    a != null && a.IsConscious &&
+                    CombatCache.GetDistanceInTiles(situation.Unit, a) <= 6f);
+                if (nearbyAllies >= 2)
+                {
+                    var aoeBuffAction = PlanAoEBuff(situation, ref remainingAP);
+                    if (aoeBuffAction != null)
+                        actions.Add(aoeBuffAction);
+                }
             }
 
             // ★ v3.1.16: didPlanAttack 변수를 여기서 미리 선언 (Phase 4.4 AOE용)
@@ -487,8 +505,12 @@ namespace CompanionAI_v3.Planning.Plans
             // ★ v3.9.28: MoveToAttack/Retreat 이동이 계획됨 → AttackPlanner에 알림
             // RecalculateHittable이 목적지 기준으로 HittableEnemies를 이미 검증했으므로
             // CanUseAbilityOn의 현재 위치 기준 사거리 체크를 우회
-            if (CollectionHelper.Any(actions, a => a.Type == ActionType.Move))
+            var pendingMove = CollectionHelper.FirstOrDefault(actions, a => a.Type == ActionType.Move);
+            if (pendingMove != null)
+            {
                 attackContext.HasPendingMove = true;
+                attackContext.PendingMoveDestination = pendingMove.MoveDestination ?? pendingMove.Target?.Point;
+            }
 
             // ★ v3.16.0: Phase 1.6에서 갭클로저가 공격으로 사용되었는지 확인
             if (CollectionHelper.Any(actions, a =>
@@ -671,6 +693,7 @@ namespace CompanionAI_v3.Planning.Plans
             // GetComboPrerequisite()를 호출하여 DOT 강화 전 DOT 적용 필요 여부 확인
             AbilityData comboPrereqAbility = null;
             AbilityData comboFollowUpAbility = null;
+            BaseUnitEntity comboTarget = null;
 
             // ★ v3.8.86: 재계획 시 콤보 전제가 이미 적용되었으면 스킵
             if (comboAlreadyApplied)
@@ -679,7 +702,7 @@ namespace CompanionAI_v3.Planning.Plans
                 // comboPrereqAbility = null 유지 → Phase 5에서 전제 시도 안 함
                 // comboFollowUpAbility만 설정하여 Phase 5.5에서 후속 실행
                 var specialAction = PlanSpecialAbilityWithCombo(situation, ref remainingAP,
-                    out comboPrereqAbility, out comboFollowUpAbility);
+                    comboTargetId, out comboPrereqAbility, out comboFollowUpAbility, out comboTarget);
                 comboPrereqAbility = null;  // 전제 스킵 (이미 적용됨)
                 if (specialAction != null)
                     actions.Add(specialAction);
@@ -687,7 +710,7 @@ namespace CompanionAI_v3.Planning.Plans
             else
             {
                 var specialAction = PlanSpecialAbilityWithCombo(situation, ref remainingAP,
-                    out comboPrereqAbility, out comboFollowUpAbility);
+                    null, out comboPrereqAbility, out comboFollowUpAbility, out comboTarget);
                 if (specialAction != null)
                     actions.Add(specialAction);
             }
@@ -831,7 +854,8 @@ namespace CompanionAI_v3.Planning.Plans
                 if (comboPrereqAbility != null && !usedComboPrereq)
                 {
                     attackAction = PlanAttackWithPreferredAbility(situation, ref remainingAP,
-                        preferTarget, comboPrereqAbility, plannedTargetIds);
+                        comboTarget != null && !comboTarget.LifeState.IsDead ? comboTarget : preferTarget,
+                        comboPrereqAbility, plannedTargetIds);
                     if (attackAction != null)
                     {
                         usedComboPrereq = true;
@@ -917,7 +941,17 @@ namespace CompanionAI_v3.Planning.Plans
                 if (followUpCost <= remainingAP)
                 {
                     // 콤보 선행 능력을 맞은 적에게 후속 능력 사용
-                    foreach (var enemy in situation.Enemies)
+                    var comboTargets = situation.Enemies;
+                    if (comboTarget != null && !comboTarget.LifeState.IsDead
+                        && situation.Enemies.Contains(comboTarget))
+                    {
+                        comboTargets = new List<BaseUnitEntity>(situation.Enemies.Count) { comboTarget };
+                        foreach (var candidate in situation.Enemies)
+                            if (candidate != null && candidate != comboTarget)
+                                comboTargets.Add(candidate);
+                    }
+
+                    foreach (var enemy in comboTargets)
                     {
                         if (enemy == null || enemy.LifeState.IsDead) continue;
                         // ★ v3.40.8: 데미지 면역 적 제외
@@ -1371,64 +1405,9 @@ namespace CompanionAI_v3.Planning.Plans
 
         private new PlannedAction PlanAttackBuffWithReservation(Situation situation, ref float remainingAP, float reservedAP)
         {
-            // ★ v3.1.10: 사용 가능한 공격이 없으면 공격 전 버프 사용 금지
-            // 문제: 속사 같은 PreAttackBuff가 모든 공격 쿨다운일 때도 사용됨
-            if (situation.AvailableAttacks == null || situation.AvailableAttacks.Count == 0)
-            {
-                Log.Planning.Debug("[DPS] PlanAttackBuff skipped: No available attacks");
-                return null;
-            }
-
-            // ★ v3.8.68: 실제 공격 가능한 적이 없으면 공격 버프 사용 금지
-            if (!situation.HasHittableEnemies)
-            {
-                Log.Planning.Debug("[DPS] PlanAttackBuff skipped: No hittable enemies");
-                return null;
-            }
-
-            var attackBuffs = situation.AvailableBuffs
-                .Where(a => {
-                    var timing = AbilityDatabase.GetTiming(a);
-                    return timing == AbilityTiming.PreAttackBuff || timing == AbilityTiming.RighteousFury;
-                })
-                .ToList();
-
-            if (attackBuffs.Count == 0) return null;
-
-            float effectiveReservedAP = situation.HasHittableEnemies
-                ? (situation.PrimaryAttack != null ? CombatAPI.GetAbilityAPCost(situation.PrimaryAttack) : 1f)
-                : reservedAP;
-
-            var target = new TargetWrapper(situation.Unit);
-
-            foreach (var buff in attackBuffs)
-            {
-                if (AbilityDatabase.IsRunAndGun(buff)) continue;
-                if (AbilityDatabase.IsPostFirstAction(buff)) continue;
-
-                // ★ v3.104.0: 이미 이 플랜에서 선택된 버프면 스킵 (BasePlan 통합 dedup)
-                string buffGuid = buff?.Blueprint?.AssetGuid?.ToString() ?? buff?.Name ?? "";
-                if (_plannedBuffGuids.Contains(buffGuid)) continue;
-
-                float cost = CombatAPI.GetAbilityAPCost(buff);
-
-                bool isEssential = IsEssentialBuff(buff, situation);
-                if (!CanAffordBuffWithReservation(cost, remainingAP, effectiveReservedAP, isEssential))
-                    continue;
-
-                if (AllyStateCache.HasBuff(situation.Unit, buff)) continue;
-
-                string reason;
-                if (CombatAPI.CanUseAbilityOn(buff, target, out reason))
-                {
-                    remainingAP -= cost;
-                    _plannedBuffGuids.Add(buffGuid);  // ★ v3.104.0: dedup 등록
-                    Log.Planning.Info($"[DPS] Attack buff: {buff.Name}");
-                    return PlannedAction.Buff(buff, situation.Unit, "Attack buff before strike", cost);
-                }
-            }
-
-            return null;
+            // Use the shared scorer. The previous DPS-only override returned the first
+            // usable buff in list order and bypassed BuffPlanner's benefit/cost ranking.
+            return base.PlanAttackBuffWithReservation(situation, ref remainingAP, reservedAP);
         }
 
         /// <summary>
@@ -1436,10 +1415,13 @@ namespace CompanionAI_v3.Planning.Plans
         /// DOT 강화 같은 능력이 콤보 선행 능력(Inferno 등)을 필요로 하면 감지하여 반환
         /// </summary>
         private PlannedAction PlanSpecialAbilityWithCombo(Situation situation, ref float remainingAP,
-            out AbilityData comboPrereqAbility, out AbilityData comboFollowUpAbility)
+            string preferredComboTargetId,
+            out AbilityData comboPrereqAbility, out AbilityData comboFollowUpAbility,
+            out BaseUnitEntity comboTarget)
         {
             comboPrereqAbility = null;
             comboFollowUpAbility = null;
+            comboTarget = null;
 
             if (situation.AvailableSpecialAbilities == null || situation.AvailableSpecialAbilities.Count == 0)
                 return null;
@@ -1449,6 +1431,12 @@ namespace CompanionAI_v3.Planning.Plans
                 return null;
 
             float currentAP = remainingAP;
+            PlannedAction bestSpecialAction = null;
+            AbilityData bestSpecialAbility = null;
+            BaseUnitEntity bestSpecialTarget = null;
+            float bestSpecialCost = 0f;
+            float bestSpecialScore = float.MinValue;
+            float bestComboScore = float.MinValue;
 
             // 콤보 능력 후보 목록 (공격 + 특수)
             var allAttackAbilities = new List<AbilityData>();
@@ -1456,13 +1444,28 @@ namespace CompanionAI_v3.Planning.Plans
                 allAttackAbilities.AddRange(situation.AvailableAttacks);
             allAttackAbilities.AddRange(situation.AvailableSpecialAbilities);
 
+            // On a replan after the prerequisite, prefer that same target for the follow-up.
+            var orderedEnemies = enemies;
+            if (!string.IsNullOrEmpty(preferredComboTargetId))
+            {
+                var preferredTarget = enemies.FirstOrDefault(e => e != null
+                    && e.UniqueId == preferredComboTargetId && !e.LifeState.IsDead);
+                if (preferredTarget != null)
+                {
+                    orderedEnemies = new List<BaseUnitEntity>(enemies.Count) { preferredTarget };
+                    foreach (var candidate in enemies)
+                        if (candidate != null && candidate != preferredTarget)
+                            orderedEnemies.Add(candidate);
+                }
+            }
+
             foreach (var ability in situation.AvailableSpecialAbilities)
             {
                 float cost = CombatAPI.GetAbilityAPCost(ability);
                 if (cost > currentAP) continue;
 
                 // 모든 적에 대해 이 능력 사용 가능 여부 확인
-                foreach (var enemy in enemies)
+                foreach (var enemy in orderedEnemies)
                 {
                     if (enemy == null || enemy.LifeState.IsDead) continue;
                     // ★ v3.40.8: 데미지 면역 적 제외
@@ -1476,10 +1479,27 @@ namespace CompanionAI_v3.Planning.Plans
                         var prereq = SpecialAbilityHandler.GetComboPrerequisite(ability, enemy, allAttackAbilities);
                         if (prereq != null)
                         {
-                            // 콤보 선행 능력을 Phase 5에서 우선 사용하도록 설정
-                            comboPrereqAbility = prereq;
-                            comboFollowUpAbility = ability;
-                            Log.Planning.Info($"[DPS] Phase 4.5: Combo detected - {prereq.Name} → {ability.Name}");
+                            float prereqCost = CombatAPI.GetAbilityAPCost(prereq);
+                            var prereqTarget = new TargetWrapper(enemy);
+                            string prereqReason;
+                            if (prereqCost + cost <= currentAP
+                                && CombatAPI.CanUseAbilityOn(prereq, prereqTarget, out prereqReason)
+                                && CombatHelpers.IsAttackSafeForTarget(prereq, situation.Unit, enemy, situation.Allies))
+                            {
+                                float comboScore = UtilityScorer.ScoreAttack(prereq, enemy, situation)
+                                    + UtilityScorer.ScoreAttack(ability, enemy, situation)
+                                    + SpecialAbilityHandler.GetSpecialAbilityEffectivenessScore(ability, enemy, enemies) * 0.25f
+                                    - (prereqCost + cost) * 5f;
+                                if (comboScore > bestComboScore)
+                                {
+                                    bestComboScore = comboScore;
+                                    comboPrereqAbility = prereq;
+                                    comboFollowUpAbility = ability;
+                                    comboTarget = enemy;
+                                    Log.Planning.Info($"[DPS] Phase 4.5: Combo candidate - {enemy.CharacterName}: " +
+                                        $"{prereq.Name} → {ability.Name} (score={comboScore:F0})");
+                                }
+                            }
                             // 특수 능력은 여기서 사용하지 않고, Phase 5.5에서 사용
                             continue;
                         }
@@ -1497,18 +1517,40 @@ namespace CompanionAI_v3.Planning.Plans
                             continue;
                         }
 
-                        remainingAP -= cost;
-
-                        string abilityType = AbilityDatabase.IsDOTIntensify(ability) ? "DoT Intensify" :
-                                            AbilityDatabase.IsChainEffect(ability) ? "Chain Effect" : "Special";
-
-                        Log.Planning.Info($"[DPS] {abilityType}: {ability.Name} -> {enemy.CharacterName}");
-                        return PlannedAction.Attack(ability, enemy, $"{abilityType} on {enemy.CharacterName}", cost);
+                        float score = UtilityScorer.ScoreAttack(ability, enemy, situation);
+                        score += SpecialAbilityHandler.GetSpecialAbilityEffectivenessScore(
+                            ability, enemy, enemies) * 0.25f;
+                        if (score > bestSpecialScore)
+                        {
+                            bestSpecialScore = score;
+                            bestSpecialAbility = ability;
+                            bestSpecialTarget = enemy;
+                            bestSpecialCost = cost;
+                        }
                     }
                 }
             }
 
-            return null;
+            if (bestComboScore > bestSpecialScore)
+            {
+                Log.Planning.Info($"[DPS] Phase 4.5: Selected combo on {comboTarget?.CharacterName}: " +
+                    $"{comboPrereqAbility?.Name} → {comboFollowUpAbility?.Name}");
+                return null;
+            }
+
+            comboPrereqAbility = null;
+            comboFollowUpAbility = null;
+            comboTarget = null;
+            if (bestSpecialAbility == null) return null;
+
+            remainingAP -= bestSpecialCost;
+            string bestAbilityType = AbilityDatabase.IsDOTIntensify(bestSpecialAbility) ? "DoT Intensify" :
+                AbilityDatabase.IsChainEffect(bestSpecialAbility) ? "Chain Effect" : "Special";
+            Log.Planning.Info($"[DPS] {bestAbilityType}: {bestSpecialAbility.Name} -> " +
+                $"{bestSpecialTarget.CharacterName} (score={bestSpecialScore:F0})");
+            bestSpecialAction = PlannedAction.Attack(bestSpecialAbility, bestSpecialTarget,
+                $"{bestAbilityType} on {bestSpecialTarget.CharacterName}", bestSpecialCost);
+            return bestSpecialAction;
         }
 
         /// <summary>

@@ -712,7 +712,7 @@ namespace CompanionAI_v3.GameInterface
                     {
                         try
                         {
-                            var fullPath = PathfindingService.Instance.FindPathTB_Blocking(
+                            var fullPath = TurnBasedPathfindingService.Instance.FindPathTB_Blocking(
                                 agent, destination, limitRangeByActionPoints: false,
                                 ignoreThreateningAreaCost: true);
 

@@ -318,7 +318,7 @@ namespace CompanionAI_v3.Analysis
                 {
                     if (enemy == null || enemy.LifeState.IsDead) continue;
                     var ow = enemy.GetOptional<PartOverwatch>();
-                    if (ow != null && !ow.IsStopped && ow.Contains(unit))
+                    if (CompatibilityAPI.IsOverwatchActive(ow) && ow.Contains(unit))
                     {
                         overwatchCount++;
                     }
@@ -633,17 +633,12 @@ namespace CompanionAI_v3.Analysis
             // 최종 집계해야 한다(폴백 전에 set 하면 폴백 추가분이 누락되어 hittable=0 으로 오판).
             situation.NormalHittableCount = normalHittableCount;
 
-            // ★ v3.1.21: 최적 타겟 선택 - TargetScorer 기반 Role별 가중치 적용
+            // ★ v3.123.1-1.7port5: target/attack를 함께 평가한다.
+            // ScoreEnemy는 PrimaryAttack 기준으로 명중률, 기대 피해, 처치 가능성을
+            // 계산하므로 공격을 고정한 뒤 대상을 고르면 대상 순위가 편향될 수 있다.
             var role = situation.CharacterSettings?.Role ?? AIRole.Auto;
             var effectiveRole = role == AIRole.Auto ? AIRole.DPS : role;
-            situation.BestTarget = situation.HittableEnemies.Count > 0
-                ? TargetScorer.SelectBestEnemy(situation.HittableEnemies, situation, effectiveRole)
-                : situation.NearestEnemy;  // 폴백: 가장 가까운 적
-
-            // ★ v3.0.78: PrimaryAttack 선택 (BestTarget 설정 후)
-            // 이전: AnalyzeAbilities()에서 선택 → BestTarget=null
-            // 변경: AnalyzeTargets() 끝에서 선택 → BestTarget 활용 가능
-            situation.PrimaryAttack = SelectPrimaryAttack(situation, unit);
+            SelectBestTargetAndAttack(situation, unit, effectiveRole);
 
             // 처치 가능 여부
             if (situation.BestTarget != null && situation.PrimaryAttack != null)
@@ -653,6 +648,49 @@ namespace CompanionAI_v3.Analysis
 
             // ★ v3.113.0 (I1): MovementPlanner 우회 게이트 핫패스 캐시 선계산.
             ComputeBypassGateScores(situation, effectiveRole);
+        }
+
+        /// <summary>
+        /// 점수에 영향을 주는 주 공격을 각 적에 맞춰 선택한 뒤, 그 목표 점수로
+        /// 목표와 공격을 한 번에 결정한다. 공격마다 ScoreEnemy 전체를 반복하지 않는다.
+        /// </summary>
+        private void SelectBestTargetAndAttack(Situation situation, BaseUnitEntity unit, AIRole role)
+        {
+            var targets = situation.HittableEnemies;
+            if (targets == null || targets.Count == 0)
+            {
+                situation.BestTarget = situation.NearestEnemy;
+                situation.PrimaryAttack = SelectPrimaryAttack(situation, unit);
+                return;
+            }
+
+            var previousAttack = situation.PrimaryAttack;
+            BaseUnitEntity bestTarget = null;
+            AbilityData bestAttack = null;
+            float bestScore = float.MinValue;
+
+            foreach (var target in targets)
+            {
+                if (target == null || target.LifeState?.IsDead == true) continue;
+
+                // 기존 공격 우선순위 규칙을 유지하되, 이번 목표에 맞춰 공격을 고른다.
+                var targetAttack = SelectPrimaryAttack(situation, unit, target);
+                if (targetAttack == null) continue;
+
+                situation.PrimaryAttack = targetAttack;
+                float targetScore = TargetScorer.ScoreEnemy(target, situation, role);
+                if (bestTarget == null || targetScore > bestScore)
+                {
+                    bestTarget = target;
+                    bestAttack = targetAttack;
+                    bestScore = targetScore;
+                }
+            }
+
+            situation.BestTarget = bestTarget ?? TargetScorer.SelectBestEnemy(targets, situation, role);
+            situation.PrimaryAttack = bestAttack
+                ?? (situation.BestTarget != null ? SelectPrimaryAttack(situation, unit, situation.BestTarget) : null)
+                ?? previousAttack;
         }
 
         /// <summary>
@@ -1665,18 +1703,57 @@ namespace CompanionAI_v3.Analysis
 
         private AbilityData SelectPrimaryAttack(Situation situation, BaseUnitEntity unit)
         {
+            return SelectPrimaryAttack(situation, unit, situation.BestTarget);
+        }
+
+        private AbilityData SelectPrimaryAttack(Situation situation, BaseUnitEntity unit, BaseUnitEntity target)
+        {
             var attacks = situation.AvailableAttacks;
             if (attacks == null || attacks.Count == 0) return null;
 
             // ★ CombatHelpers.GetAttackPriority 사용 - 상황 기반 최적 공격 선택
-            var bestTarget = situation.BestTarget;
-
             // ★ v3.8.48: LINQ → CollectionHelper (0 할당, O(n))
             // Priority(int, 낮을수록 좋음) * 1000 + APCost(float)로 합산하여 MinBy 사용
-            return CollectionHelper.MinByWhere(attacks,
-                a => a.Weapon != null,
-                a => CombatHelpers.GetAttackPriority(a, unit, bestTarget, situation.Enemies, situation.Allies) * 1000f
-                    + CombatAPI.GetAbilityAPCost(a));
+            if (target == null)
+            {
+                return CollectionHelper.MinByWhere(attacks,
+                    a => a.Weapon != null,
+                    a => CombatHelpers.GetAttackPriority(a, unit, null, situation.Enemies, situation.Allies) * 1000f
+                        + CombatAPI.GetAbilityAPCost(a));
+            }
+
+            AbilityData best = null;
+            float bestPriority = float.MaxValue;
+            var targetWrapper = new TargetWrapper(target);
+            foreach (var attack in attacks)
+            {
+                if (attack?.Weapon == null) continue;
+
+                bool usable;
+                if (CombatAPI.IsPointTargetAbility(attack))
+                {
+                    var pointTarget = new TargetWrapper(target.Position);
+                    usable = CombatCache.CanUseAbilityOn(attack, pointTarget, out _)
+                        && CombatHelpers.IsAttackSafeForTarget(attack, unit, target, situation.Allies)
+                        && CombatAPI.IsAoEHeightInRange(attack, unit, target);
+                }
+                else
+                {
+                    usable = CombatCache.CanUseAbilityOn(attack, targetWrapper, out _)
+                        && CombatHelpers.IsAttackSafeForTarget(attack, unit, target, situation.Allies);
+                }
+
+                if (!usable) continue;
+                float priority = CombatHelpers.GetAttackPriority(attack, unit, target, situation.Enemies, situation.Allies) * 1000f
+                    + CombatAPI.GetAbilityAPCost(attack);
+                if (best == null || priority < bestPriority)
+                {
+                    best = attack;
+                    bestPriority = priority;
+                }
+            }
+
+            return best;
         }
 
         /// <summary>

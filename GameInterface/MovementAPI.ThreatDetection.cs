@@ -43,7 +43,7 @@ namespace CompanionAI_v3.GameInterface
                     foreach (var enemyInfo in unit.CombatGroup.Memory.Enemies)
                     {
                         var ow = enemyInfo.Unit?.GetOptional<PartOverwatch>();
-                        if (ow != null && !ow.IsStopped && ow.OverwatchArea != null)
+                        if (CompatibilityAPI.IsOverwatchActive(ow))
                         {
                             foreach (var owNode in ow.OverwatchArea)
                             {

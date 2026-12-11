@@ -229,6 +229,28 @@ namespace CompanionAI_v3.Planning.Planners
             for (int i = 0; i < filteredAttacks.Count; i++)
             {
                 var a = filteredAttacks[i];
+
+                // A pending-move plan must validate each direct-target attack from
+                // the planned destination. Recalculating HittableEnemies uses an
+                // "any attack" check, so relying only on that list can select a
+                // different attack that is too close (or otherwise invalid there).
+                if (context?.HasPendingMove == true
+                    && context.PendingMoveDestination.HasValue
+                    && !CombatAPI.IsPointTargetAbility(a)
+                    && !AbilityDatabase.IsDangerousAoE(a))
+                {
+                    var moveNode = context.PendingMoveDestination.Value.GetNearestNodeXZ() as CustomGridNodeBase;
+                    string moveReason = "NoNode";
+                    if (moveNode == null
+                        || !CombatAPI.CanTargetFromPosition(a, moveNode, target, out moveReason))
+                    {
+                        if (Main.IsDebugEnabled)
+                            Log.Planning.Debug($"[AttackPlanner] Skip {a.Name} -> {target.CharacterName}: " +
+                                $"not usable from pending move destination ({(moveNode == null ? "NoNode" : moveReason)})");
+                        continue;
+                    }
+                }
+
                 float s = UtilityScorer.ScoreAttack(a, target, situation);
                 if (s > 0) scoredAttacks.Add((a, s));
             }

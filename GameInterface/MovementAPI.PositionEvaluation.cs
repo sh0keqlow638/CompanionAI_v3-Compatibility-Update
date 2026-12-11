@@ -634,19 +634,12 @@ namespace CompanionAI_v3.GameInterface
             }
             score.EnemyTurnThreatSum = turnThreatSum;
 
-            // ★ v3.110.15: ExposureScore — "이 위치를 공격 가능한 적 수"를 페널티화.
-            // hittableFromLos는 대칭 LOS(enemyNode → node) 계산이라 "적→자신 LOS 수"와 동일.
-            //
-            // 공식: sqrt(exposed) × 10
-            //   1명: 10, 3명: 17, 5명: 22, 8명: 28, 10명: 32, 15명: 39, 20명: 45
-            // 이전 v3.110.15a 공식 `min(hittable, 5) × 5`는 대부분 전장에서 5+ 노출이라 모두 cap=25로
-            // saturate → 변별력 0. 실증 로그 27건 전부 -25.0 동일.
-            //
-            // sqrt 감쇠로 cap 제거. 많은 적에 노출될수록 더 큰 페널티지만 증가율 감소.
-            // Attack score(53 평균, 83 최대)와 균형 — 충분히 유의미하되 공격 기회를 완전히 포기시키진 않음.
-            // InfluenceMap threat축의 원래 의도를 게임 API로 정확히 구현 (벽/고저차/엄폐 자동 반영).
-            score.ExposureScore = hittableFromLos > 0
-                ? Mathf.Sqrt(hittableFromLos) * 10f
+            // ExposureScore — LOS 노출 중, 현재 턴 위협 평가에 아직 반영되지 않은 몫만 감점.
+            // EnemyTurnThreatSum already penalizes exposed enemies that can act now.
+            // Keep only residual LOS exposure to reduce double counting of the same threats.
+            float unmodeledExposure = Mathf.Max(0f, hittableFromLos - turnThreatSum);
+            score.ExposureScore = unmodeledExposure > 0f
+                ? Mathf.Sqrt(unmodeledExposure) * 10f
                 : 0f;
 
             // ★ v3.110.22 Phase 4: StayingAwayScore — 적 이동능력 반영 안전거리.

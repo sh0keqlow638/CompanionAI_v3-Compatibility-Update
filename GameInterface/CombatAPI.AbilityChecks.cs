@@ -668,7 +668,7 @@ namespace CompanionAI_v3.GameInterface
                     if (r != AbilityData.UnavailabilityReasonType.IsOnCooldown &&
                         r != AbilityData.UnavailabilityReasonType.IsOnCooldownUntilEndOfCombat)
                         onlyOnCooldown = false;
-                    if (r != AbilityData.UnavailabilityReasonType.IsUltimateAbilityUsedThisRound)
+                    if (r.ToString() != "IsUltimateAbilityUsedThisRound")
                         onlyUltimateRoundLimit = false;
                 }
 

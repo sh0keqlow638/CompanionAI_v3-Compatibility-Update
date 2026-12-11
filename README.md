@@ -1,150 +1,53 @@
-# CompanionAI v3
+# Companion AI v3 — Compatibility Update
 
-Warhammer 40,000: Rogue Trader - Companion AI Mod (Complete Rewrite)
+An updated build of Companion AI v3 for **Warhammer 40,000: Rogue Trader**. The mod lets selected companions and the Rogue Trader use AI-controlled actions during turn-based combat.
 
-## Overview
-
-CompanionAI v3 is a complete AI replacement mod for companion characters in Warhammer 40K: Rogue Trader. It provides intelligent, role-based tactical decision making for your party members during turn-based combat.
+This project is based on the open-source [CompanionAI_v3 source](https://github.com/seyelive5/CompanionAI_v3) by **veria**. This release adds compatibility fixes and tactical planning changes. It is an independent update and is not an official release from the original author.
 
 ## Features
 
-- **Role-Based Strategies**: DPS, Tank, Support, Balanced - each with specialized behavior
-- **Smart Positioning**: PathfindingService-based tile scoring for optimal combat positions
-- **Range Preference**: Configure characters for ranged or melee combat
-- **GapCloser Support**: Automatic use of charge/teleport abilities to close distance
-- **Safe Retreat**: Ranged characters maintain safe distance from enemies
-- **Ability Optimization**: Intelligent buff/debuff/attack sequencing
+- Role-based combat plans for DPS, Tank, Support, and Balanced characters.
+- Tactical movement and ranged or melee positioning.
+- Attack, buff, debuff, support, and ability-combo planning.
+- Area buff planning when multiple allies can benefit.
+- Evaluation of reliable sequences that can defeat the remaining enemies.
 
 ## Installation
 
-1. Install [Unity Mod Manager](https://www.nexusmods.com/site/mods/21)
-2. Download the latest release ZIP from [Releases](https://github.com/seyelive5/CompanionAI_v3/releases)
-3. Drag and drop the ZIP file into Unity Mod Manager
-4. Enable the mod and start the game
+1. Install [Unity Mod Manager 0.23.0 or newer](https://www.nexusmods.com/site/mods/21).
+2. Download the ZIP from the [Releases](https://github.com/sh0keqlow638/CompanionAI_v3-Compatibility-Update/releases) page.
+3. Drag the ZIP into Unity Mod Manager, or extract its contents into the mod folder under:
 
-## Configuration
+   `%USERPROFILE%\AppData\LocalLow\Owlcat Games\Warhammer 40000 Rogue Trader\UnityModManager\CompanionAI_v3\`
 
-In-game settings accessible via Unity Mod Manager:
+4. If prompted to replace existing files, choose **Replace**. Do not run two copies of Companion AI v3 at the same time.
+5. Launch the game and enable the mod in UMM with **Ctrl+F10**.
 
-| Setting | Options | Description |
-|---------|---------|-------------|
-| AI Enabled | On/Off | Enable/disable AI for each character |
-| Role | DPS, Tank, Support, Balanced | Combat role strategy |
-| Range Preference | Prefer Ranged, Prefer Melee, Auto | Weapon preference |
+The ZIP contains `CompanionAI_v3.dll` and `Info.json` at its root.
 
-## Architecture
+## Build from source
 
-```
-CompanionAI_v3/
-├── Analysis/           # Situation analysis and scoring
-│   ├── Situation.cs
-│   ├── SituationAnalyzer.cs
-│   ├── SequenceOptimizer.cs
-│   └── UtilityScorer.cs
-├── Core/               # Core AI logic
-│   ├── TurnOrchestrator.cs
-│   ├── TurnPlan.cs
-│   ├── PlannedAction.cs
-│   └── AbilityUsageTracker.cs
-├── Data/               # Ability database
-│   ├── AbilityDatabase.cs
-│   └── SpecialAbilityHandler.cs
-├── Execution/          # Action execution
-│   └── ActionExecutor.cs
-├── GameInterface/      # Game API integration
-│   ├── MainAIPatch.cs
-│   ├── CombatAPI.cs
-│   └── MovementAPI.cs
-├── Planning/           # Turn planning
-│   ├── TurnPlanner.cs
-│   ├── Plans/          # Role-specific plans
-│   │   ├── DPSPlan.cs
-│   │   ├── TankPlan.cs
-│   │   ├── SupportPlan.cs
-│   │   └── BalancedPlan.cs
-│   └── Planners/       # Action planners
-│       ├── AttackPlanner.cs
-│       ├── BuffPlanner.cs
-│       ├── HealPlanner.cs
-│       └── MovementPlanner.cs
-├── Settings/           # Mod settings
-└── UI/                 # Mod UI
+Requirements: .NET Framework 4.8.1 targeting pack, Unity Mod Manager, and Rogue Trader's managed game assemblies.
+
+From PowerShell, pass your game installation path to MSBuild:
+
+```powershell
+dotnet build .\CompanionAI_v3.csproj -c Release -p:GamePath="C:\Program Files (x86)\Steam\steamapps\common\Warhammer 40,000 Rogue Trader"
 ```
 
-## AI Flow
+The output is written to the sibling `build` folder. Change the `GamePath` value to match your installation.
 
-```
-Turn Start
-    │
-    ▼
-┌─────────────────┐
-│ SituationAnalyzer │  ← Analyze combat state
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│   TurnPlanner   │  ← Select role-specific plan
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│  Role Plan      │  ← Generate action sequence
-│  (DPS/Tank/etc) │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│  ActionExecutor │  ← Execute planned actions
-└────────┬────────┘
-         │
-         ▼
-    Turn End
-```
+## Status
 
-## Role Behaviors
+Version **1.0** compiles successfully and has been observed in combat. Testing is limited. The AI can make imperfect decisions, and compatibility may vary with game updates, character builds, and other mods. Please report the game version, combat situation, and relevant `GameLogFull.txt` entries when reporting a problem.
 
-### DPS
-- Prioritizes damage output
-- Uses Heroic Acts at high momentum
-- Targets low HP enemies for kills
-- Uses GapClosers aggressively
+## Credits and AI use
 
-### Tank
-- Defensive stance priority
-- Taunts when multiple enemies nearby
-- Maintains front line position
-- Charges into enemy groups
-
-### Support
-- Heals wounded allies first
-- Buffs Tank > DPS > Others
-- Maintains safe distance
-- Uses SequenceOptimizer for attack decisions
-
-### Balanced
-- Adapts to situation
-- Heals allies when needed
-- Can fill any role as needed
-
-## Requirements
-
-- Warhammer 40,000: Rogue Trader
-- Unity Mod Manager 0.23.0+
-- .NET Framework 4.8.1
-
-## Changelog
-
-### v3.0.74 (Initial Release)
-- Complete rewrite from v2.2
-- New Planning-based architecture
-- MovementAPI with PathfindingService integration
-- Melee character adjacent tile movement
-- Ranged character safe positioning
+- Original Companion AI v3 source by [veria](https://github.com/seyelive5/CompanionAI_v3).
+- Compatibility update maintained by [sh0keqlow638](https://github.com/sh0keqlow638).
+- AI tools assisted with source and log analysis and with implementation of compatibility and tactical changes.
+- The original author gave permission to work on the mod.
 
 ## License
 
-MIT License
-
-## Credits
-
-- Developed with [Claude Code](https://claude.com/claude-code)
+The upstream project declares the MIT License. See [LICENSE](LICENSE).

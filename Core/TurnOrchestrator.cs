@@ -292,6 +292,12 @@ namespace CompanionAI_v3.Core
             turnState.CurrentComputePhase = ComputePhase.Ready;
             turnState.PendingSituation = null;
 
+            if (!situation.HasLivingEnemies)
+            {
+                Log.Engine.Info($"[Orchestrator] {unitName}: Ending turn because no living enemies remain");
+                return ExecutionResult.EndTurn("No living enemies remain");
+            }
+
             // ★ Phase 3: LLM-as-Judge — 활성화된 유닛은 후보 플랜 생성 + LLM 판정
             if (IsLLMJudgeEnabled(unit))
             {

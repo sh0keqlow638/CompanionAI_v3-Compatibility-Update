@@ -308,6 +308,20 @@ namespace CompanionAI_v3.Planning
             var unit = situation.Unit;
             AIRole role = situation.CharacterSettings?.Role ?? AIRole.Auto;
             MovementAPI.PositionScore bestPosition = null;
+            bool evaluateBothRanges = situation.RangePreference == RangePreference.Adaptive
+                && situation.HasRangedWeapon && situation.HasMeleeWeapon;
+            bool hasAvailableRangedAttack = false;
+            if (evaluateBothRanges && situation.AvailableAttacks != null)
+            {
+                foreach (var attack in situation.AvailableAttacks)
+                {
+                    if (attack != null && !attack.IsMelee && !AbilityDatabase.IsGapCloser(attack))
+                    {
+                        hasAvailableRangedAttack = true;
+                        break;
+                    }
+                }
+            }
 
             // ★ v3.8.98: 근접 유닛은 FindMeleeAttackPositionSync 사용
             // ★ v3.40.8: 면역 적에게 이동 공격 방지
@@ -342,6 +356,46 @@ namespace CompanionAI_v3.Planning
                     Log.Planning.Debug($"[TacticalEval] Melee MoveToAttack: " +
                         $"target={situation.NearestEnemy.CharacterName}, meleeRange={meleeRange:F1}, " +
                         $"result={(bestPosition != null ? $"pos=({bestPosition.Position.x:F1},{bestPosition.Position.z:F1})" : "null")}");
+
+                // Adaptive-гибриды не должны автоматически идти в упор только из-за
+                // наличия ближнего оружия: сравниваем лучшую ближнюю и дальнюю позиции.
+                if (evaluateBothRanges && hasAvailableRangedAttack)
+                {
+                    var meleePosition = bestPosition;
+                    float rangedWeaponRange = situation.BlendedAttackRange > 0
+                        ? situation.BlendedAttackRange
+                        : situation.WeaponRange.EffectiveRange;
+                    if (rangedWeaponRange <= 0f)
+                        rangedWeaponRange = Settings.SC.FallbackWeaponRange;
+
+                    float rangedExtraMP = situation.MPBuffExpectedRecovery > 0
+                        ? situation.MPBuffExpectedRecovery : 0f;
+                    var rangedPosition = MovementAPI.FindRangedAttackPositionSync(
+                        unit,
+                        situation.Enemies,
+                        rangedWeaponRange,
+                        situation.MinSafeDistance,
+                        rangedExtraMP,
+                        role,
+                        situation.LastMoveOrigin,
+                        situation);
+
+                    float meleeScore = ScorePositionCandidate(meleePosition);
+                    float rangedScore = ScorePositionCandidate(rangedPosition);
+                    if (rangedPosition != null && rangedPosition.HittableEnemyCount > 0
+                        && rangedScore > meleeScore)
+                    {
+                        bestPosition = rangedPosition;
+                        if (Main.IsDebugEnabled)
+                            Log.Planning.Debug($"[TacticalEval] Adaptive hybrid chose ranged position " +
+                                $"(melee={meleeScore:F1}, ranged={rangedScore:F1})");
+                    }
+                    else if (Main.IsDebugEnabled)
+                    {
+                        Log.Planning.Debug($"[TacticalEval] Adaptive hybrid kept melee position " +
+                            $"(melee={meleeScore:F1}, ranged={rangedScore:F1})");
+                    }
+                }
             }
             else
             {
@@ -441,6 +495,16 @@ namespace CompanionAI_v3.Planning
 
             option.Reason = $"dest={bestPosition.HittableEnemyCount}, current={currentHittable}, posScore={bestPosition.TotalScore:F0}";
             return option;
+        }
+
+        /// <summary>Сопоставимая оценка позиции для выбора ближнего/дальнего варианта.</summary>
+        private static float ScorePositionCandidate(MovementAPI.PositionScore position)
+        {
+            if (position == null || position.HittableEnemyCount <= 0)
+                return float.MinValue;
+
+            return position.HittableEnemyCount * W_HITTABLE
+                + position.TotalScore * W_POSITION_QUALITY;
         }
 
         #endregion

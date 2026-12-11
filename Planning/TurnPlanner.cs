@@ -7,6 +7,7 @@ using CompanionAI_v3.Diagnostics;
 using CompanionAI_v3.GameInterface;
 using CompanionAI_v3.Settings;
 using CompanionAI_v3.Planning.Plans;
+using CompanionAI_v3.Planning.Planners;
 using CompanionAI_v3.Logging;
 
 namespace CompanionAI_v3.Planning
@@ -66,20 +67,61 @@ namespace CompanionAI_v3.Planning
 
             try
             {
+                TurnPlan rolePlan;
                 switch (effectiveRole)
                 {
                     case AIRole.Tank:
-                        return _tankPlan.CreatePlan(situation, turnState);
+                        rolePlan = _tankPlan.CreatePlan(situation, turnState);
+                        break;
                     case AIRole.DPS:
-                        return _dpsPlan.CreatePlan(situation, turnState);
+                        rolePlan = _dpsPlan.CreatePlan(situation, turnState);
+                        break;
                     case AIRole.Support:
-                        return _supportPlan.CreatePlan(situation, turnState);
+                        rolePlan = _supportPlan.CreatePlan(situation, turnState);
+                        break;
                     case AIRole.Overseer:  // ★ v3.7.91: 사역마 중심 전략
-                        return _overseerPlan.CreatePlan(situation, turnState);
+                        rolePlan = _overseerPlan.CreatePlan(situation, turnState);
+                        break;
                     default:
                         // Auto가 아닌 경우 여기 도달하지 않음, 폴백으로 DPS
-                        return _dpsPlan.CreatePlan(situation, turnState);
+                        rolePlan = _dpsPlan.CreatePlan(situation, turnState);
+                        break;
                 }
+
+                // Full-clear is a candidate, not an unconditional override. The role plan
+                // may contain a better buff, debuff, heal, protection or familiar action.
+                // Compare both with the same evaluator, then release reservations from the
+                // plan that loses so team coordination does not retain stale targets.
+                var fullClearActions = FullClearPlanner.TryCreatePlan(situation, effectiveAP);
+                if (fullClearActions == null || fullClearActions.Count == 0)
+                    return rolePlan;
+
+                int clearZeroApAttacks = CombatAPI.GetZeroAPAttacks(situation.Unit).Count;
+                var fullClearPlan = new TurnPlan(fullClearActions, TurnPriority.DirectAttack,
+                    "Candidate: conservative full-clear sequence",
+                    situation.HPPercent, situation.NearestEnemyDistance,
+                    situation.NormalHittableCount, situation.CurrentAP,
+                    situation.CurrentMP, clearZeroApAttacks);
+
+                // A free ultimate turn has unique game restrictions and is planned by a
+                // dedicated path. Do not silently drop it for an ordinary attack sequence.
+                if (rolePlan?.Priority == TurnPriority.Critical)
+                    return rolePlan;
+
+                float roleScore = TurnPlanEvaluator.Score(rolePlan, situation, effectiveRole, false);
+                float clearScore = TurnPlanEvaluator.Score(fullClearPlan, situation, effectiveRole, true);
+                Log.Planning.Info($"[TurnPlanner] Candidate comparison: role={roleScore:F1} " +
+                    $"({TurnPlanEvaluator.Describe(rolePlan)}), fullClear={clearScore:F1} " +
+                    $"({TurnPlanEvaluator.Describe(fullClearPlan)})");
+
+                if (clearScore > roleScore)
+                {
+                    rolePlan?.Cancel("Lost candidate comparison to full-clear plan");
+                    return fullClearPlan;
+                }
+
+                fullClearPlan.Cancel("Lost candidate comparison to role plan");
+                return rolePlan;
             }
             catch (Exception ex)
             {

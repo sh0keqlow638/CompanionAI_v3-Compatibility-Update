@@ -80,6 +80,21 @@ namespace CompanionAI_v3.Diagnostics
             _currentReport.Result = result;
             _currentReport.TotalRounds = GetCurrentRound();
 
+            // AP оставшиеся на победном ходу не были потрачены потому, что бой завершился.
+            // Убираем только AP_WASTE последнего записанного хода; более ранние ходы
+            // сохраняют диагностику, поскольку тогда враги ещё оставались в бою.
+            if (string.Equals(result, "Victory", StringComparison.OrdinalIgnoreCase))
+            {
+                var finalTurn = _currentReport.Turns.LastOrDefault();
+                if (finalTurn != null)
+                {
+                    finalTurn.Issues.RemoveAll(issue => issue.StartsWith("AP_WASTE:", StringComparison.Ordinal));
+                    _currentReport.FlaggedIssues.RemoveAll(issue =>
+                        issue != null && issue.Type == "AP_WASTE" && issue.Unit == finalTurn.UnitName &&
+                        issue.Round == finalTurn.Round);
+                }
+            }
+
             CombatReportExporter.Export(_currentReport);
 
             _currentReport = null;

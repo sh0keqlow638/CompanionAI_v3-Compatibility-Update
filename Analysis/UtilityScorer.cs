@@ -1112,10 +1112,14 @@ namespace CompanionAI_v3.Analysis
         {
             if (heal == null || target == null) return SCORE_IMPOSSIBLE;
 
+            // Не тратить AP на исцеление цели с полным здоровьем. Без этого общий
+            // бонус отчаянной фазы/дешёвого умения мог перебить низкий HP-сигнал.
+            float targetHP = CombatCache.GetHPPercent(target);
+            if (targetHP >= 99.9f) return SCORE_IMPOSSIBLE;
+
             float score = 0f;
 
             // ★ v3.1.30: HP → 힐 긴급도 Response Curve (Sigmoid)
-            float targetHP = CombatCache.GetHPPercent(target);
             score += CurvePresets.HealUrgency.Evaluate(targetHP);
 
             // ★ v3.1.30: 자기 힐 보너스 Response Curve
@@ -1314,7 +1318,9 @@ namespace CompanionAI_v3.Analysis
             // 각 행동의 점수 합산
             foreach (var action in plan)
             {
-                totalScore += ScoreAction(action, situation);
+                float actionScore = ScoreAction(action, situation);
+                if (actionScore == SCORE_IMPOSSIBLE) return SCORE_IMPOSSIBLE;
+                totalScore += actionScore;
             }
 
             // ★ 시너지 보너스
@@ -1336,6 +1342,7 @@ namespace CompanionAI_v3.Analysis
         /// </summary>
         private static float ScoreAction(PlannedAction action, Situation situation)
         {
+            if (action == null) return SCORE_IMPOSSIBLE;
             var targetUnit = action.Target?.Entity as BaseUnitEntity;
 
             switch (action.Type)
@@ -1343,14 +1350,247 @@ namespace CompanionAI_v3.Analysis
                 case ActionType.Buff:
                     return ScoreBuff(action.Ability, situation);
                 case ActionType.Attack:
-                    return targetUnit != null ? ScoreAttack(action.Ability, targetUnit, situation) : 10f;
+                    return targetUnit != null
+                        ? ScoreAttack(action.Ability, targetUnit, situation)
+                        : ScorePointAttack(action, situation);
                 case ActionType.Heal:
-                    return targetUnit != null ? ScoreHeal(action.Ability, targetUnit, situation) : 10f;
+                    return targetUnit != null
+                        ? ScoreHeal(action.Ability, targetUnit, situation)
+                        : ScoreAreaHeal(action, situation);
+                case ActionType.Support:
+                    return targetUnit != null
+                        ? ScoreSupportAction(action, targetUnit, situation)
+                        : ScoreAreaSupport(action, situation);
+                case ActionType.Debuff:
+                    return targetUnit != null
+                        ? ScoreDebuffAction(action.Ability, targetUnit, situation)
+                        : ScoreAreaDebuff(action, situation);
+                case ActionType.Reload:
+                    return ScoreReloadAction(action, situation);
+                case ActionType.Special:
+                    return ScoreSpecialAction(action, targetUnit, situation);
                 case ActionType.Move:
-                    return 20f;  // 이동은 고정 점수
+                    return ScoreMoveAction(action, situation);
+                case ActionType.WeaponSwitch:
+                    return situation.WeaponRotationAvailable && situation.HasWeaponSwitchBonus ? 12f : 2f;
+                case ActionType.EndTurn:
+                    return 0f;
                 default:
                     return 10f;
             }
+        }
+
+        private static float ScoreSupportAction(PlannedAction action, BaseUnitEntity target, Situation situation)
+        {
+            float score = ScoreBuff(action.Ability, situation);
+            if (target == null || target == situation.Unit) return score;
+
+            float targetHp = CombatCache.GetHPPercent(target);
+            if (targetHp < 35f && AbilityDatabase.IsDefensiveBuff(action.Ability)) score += 18f;
+            else if (targetHp < 60f && AbilityDatabase.IsDefensiveBuff(action.Ability)) score += 8f;
+
+            // Reapplying an effect that is already present is rarely useful. BuffPlanner
+            // filters most cases; keep a conservative scoring guard for other producers.
+            if (AllyStateCache.HasBuff(target, action.Ability)) score -= DUPLICATE_BUFF_PENALTY;
+            return score;
+        }
+
+        private static float ScoreAreaSupport(PlannedAction action, Situation situation)
+        {
+            if (action?.Ability == null || action.Target == null || situation?.Unit == null) return 0f;
+            try
+            {
+                if (!CombatAPI.TryCountUnitsInPattern(action.Ability, action.Target.Point,
+                    situation.Unit.Position, situation.Unit, situation.Enemies, situation.Allies,
+                    out _, out int allyCount) || allyCount <= 0) return 0f;
+
+                float total = 0f;
+                foreach (var ally in situation.Allies)
+                {
+                    if (ally == null || !ally.IsConscious) continue;
+                    if (!CombatAPI.IsUnitInPattern(action.Ability, action.Target.Point, situation.Unit.Position, ally)) continue;
+                    float allyScore = ScoreBuff(action.Ability, situation);
+                    if (AllyStateCache.HasBuff(ally, action.Ability)) allyScore -= DUPLICATE_BUFF_PENALTY;
+                    if (CombatCache.GetHPPercent(ally) < 35f && AbilityDatabase.IsDefensiveBuff(action.Ability)) allyScore += 18f;
+                    total += Math.Max(0f, allyScore);
+                }
+                return total;
+            }
+            catch { return 0f; }
+        }
+
+        private static float ScoreAreaHeal(PlannedAction action, Situation situation)
+        {
+            if (action?.Ability == null || action.Target == null || situation?.Unit == null) return 0f;
+            try
+            {
+                if (!CombatAPI.TryCountUnitsInPattern(action.Ability, action.Target.Point,
+                    situation.Unit.Position, situation.Unit, situation.Enemies, situation.Allies,
+                    out _, out int allyCount) || allyCount <= 0) return 0f;
+
+                float total = 0f;
+                foreach (var ally in situation.Allies)
+                {
+                    if (ally == null || !ally.IsConscious) continue;
+                    if (!CombatAPI.IsUnitInPattern(action.Ability, action.Target.Point, situation.Unit.Position, ally)) continue;
+                    float value = ScoreHeal(action.Ability, ally, situation);
+                    if (value != SCORE_IMPOSSIBLE) total += Math.Max(0f, value);
+                }
+                return total;
+            }
+            catch { return 0f; }
+        }
+
+        private static float ScoreAreaDebuff(PlannedAction action, Situation situation)
+        {
+            if (action?.Ability == null || action.Target == null || situation?.Unit == null) return 0f;
+            try
+            {
+                if (!CombatAPI.TryCountUnitsInPattern(action.Ability, action.Target.Point,
+                    situation.Unit.Position, situation.Unit, situation.Enemies, situation.Allies,
+                    out int enemyCount, out int allyCount) || enemyCount <= 0) return 0f;
+                if (allyCount > 0) return SCORE_IMPOSSIBLE;
+
+                float total = 0f;
+                foreach (var enemy in situation.Enemies)
+                {
+                    if (enemy == null || !enemy.IsConscious) continue;
+                    if (CombatAPI.IsUnitInPattern(action.Ability, action.Target.Point, situation.Unit.Position, enemy))
+                        total += Math.Max(0f, ScoreDebuffAction(action.Ability, enemy, situation));
+                }
+                return total;
+            }
+            catch { return 0f; }
+        }
+
+        private static float ScoreDebuffAction(AbilityData ability, BaseUnitEntity target, Situation situation)
+        {
+            if (ability == null || target == null || target.LifeState.IsDead) return SCORE_IMPOSSIBLE;
+
+            var classification = CombatAPI.GetClassificationData(ability);
+            var info = AbilityDatabase.GetInfo(ability);
+            AbilityFlags flags = info?.Flags ?? AbilityFlags.None;
+            bool hardCC = classification?.HasHardCC == true;
+            bool crowdControl = hardCC || classification?.HasCC == true || (flags & AbilityFlags.HasCC) != 0
+                || AbilityDatabase.GetTiming(ability) == AbilityTiming.CrowdControl;
+            bool damageOverTime = classification?.HasDOT == true || (flags & AbilityFlags.HasDOT) != 0
+                || AbilityDatabase.GetTiming(ability) == AbilityTiming.DOTIntensify;
+            bool knownDebuff = crowdControl || damageOverTime || (flags & AbilityFlags.HasDebuff) != 0
+                || AbilityDatabase.IsExposeWeakness(ability);
+
+            // Unknown effects get only a small, conservative value. We do not infer a
+            // damage multiplier from a label or spend AP as though its effect were known.
+            float score = knownDebuff ? 18f : 4f;
+            if (hardCC) score += 22f;
+            else if (crowdControl) score += 12f;
+            if (damageOverTime)
+            {
+                float targetHp = CombatAPI.GetActualHP(target);
+                if (targetHp > CombatAPI.EstimateDamage(situation.PrimaryAttack, target) * 1.25f)
+                    score += 10f;
+                else
+                    score -= 8f; // likely to die before the damage-over-time effect matters
+            }
+
+            float threat = ScoreTarget(target, situation);
+            score += Mathf.Clamp(threat * 0.18f, 0f, 18f);
+
+            // Only value control highly when the target is likely to act before this
+            // character's next turn. An unavailable initiative snapshot stays neutral.
+            if (crowdControl)
+            {
+                var enemiesBeforeNextTurn = InitiativeTracker.GetEnemiesBeforeNextTurn(situation.Unit);
+                if (enemiesBeforeNextTurn.TryGetValue(target, out int order))
+                    score += order <= 2 ? 18f : 8f;
+            }
+
+            if (crowdControl)
+            {
+                float resistance = CombatAPI.EstimateCCResistance(target);
+                score *= Mathf.Clamp01(1f - resistance / 100f);
+            }
+
+            float apCost = CombatAPI.GetEffectiveAPCost(ability);
+            score -= Math.Max(0f, apCost) * 4f;
+            if (AllyStateCache.HasBuff(target, ability)) score -= DUPLICATE_BUFF_PENALTY;
+            return score;
+        }
+
+        private static float ScorePointAttack(PlannedAction action, Situation situation)
+        {
+            if (action?.Ability == null || action.Target == null || situation?.Unit == null) return 0f;
+            try
+            {
+                if (!CombatAPI.TryCountUnitsInPattern(action.Ability, action.Target.Point,
+                    situation.Unit.Position, situation.Unit, situation.Enemies, situation.Allies,
+                    out int enemyCount, out int allyCount)) return 0f;
+                if (enemyCount <= 0) return 0f;
+                // Friendly fire is a hard safety constraint, not a score penalty.
+                if (allyCount > 0) return SCORE_IMPOSSIBLE;
+
+                float total = 0f;
+                foreach (var enemy in situation.Enemies)
+                {
+                    if (enemy == null || !enemy.IsConscious) continue;
+                    var hit = CombatAPI.IsUnitInPattern(action.Ability, action.Target.Point, situation.Unit.Position, enemy);
+                    if (!hit) continue;
+                    var (min, max, _) = CombatAPI.GetDamagePrediction(action.Ability, enemy);
+                    float hitChance = CombatAPI.GetHitChance(action.Ability, situation.Unit, enemy)?.HitChance ?? 100f;
+                    total += ((min + max) * 0.5f) * hitChance / 100f;
+                }
+
+                return 45f + Math.Min(total / 8f, 55f) + Math.Min(enemyCount - 1, 4) * 12f;
+            }
+            catch
+            {
+                return 0f;
+            }
+        }
+
+        private static float ScoreReloadAction(PlannedAction action, Situation situation)
+        {
+            if (action?.Ability == null || !situation.NeedsReload) return 0f;
+            float nextAttackValue = situation.HasHittableEnemies ? 24f : 8f;
+            return nextAttackValue - CombatAPI.GetEffectiveAPCost(action.Ability) * 5f;
+        }
+
+        private static float ScoreSpecialAction(PlannedAction action, BaseUnitEntity target, Situation situation)
+        {
+            if (action?.Ability == null) return 0f;
+            var timing = AbilityDatabase.GetTiming(action.Ability);
+            if (timing == AbilityTiming.DOTIntensify && target != null)
+                return HasDamageOverTime(target) ? 42f : 0f;
+            if (timing == AbilityTiming.ChainEffect && target != null)
+                return 30f + Mathf.Clamp(ScoreTarget(target, situation) * 0.12f, 0f, 15f);
+            return 8f;
+        }
+
+        private static float ScoreMoveAction(PlannedAction action, Situation situation)
+        {
+            float score = 12f;
+            if (situation.NeedsAoEEvacuation) score += 45f;
+            if (situation.IsInDanger && situation.PrefersRanged) score += 20f;
+            if (!situation.HasHittableEnemies && situation.HasLivingEnemies) score += 22f;
+            if (situation.HasHittableEnemies && !situation.IsInDanger) score -= 10f;
+            if (action?.MoveDestination is UnityEngine.Vector3 destination && situation.Unit != null)
+            {
+                float destinationThreat = 0f;
+                foreach (var enemy in situation.Enemies)
+                    if (enemy != null && enemy.IsConscious)
+                        destinationThreat += CombatAPI.GetEnemyTurnThreatScore(enemy, destination);
+                score -= Mathf.Clamp(destinationThreat, 0f, 40f);
+            }
+            return score;
+        }
+
+        private static bool HasDamageOverTime(BaseUnitEntity target)
+        {
+            try
+            {
+                return target?.Buffs?.Enumerable?.Any(buff => buff?.Blueprint != null
+                    && (buff.Blueprint.IsDOTVisual || buff.Blueprint.DynamicDamage)) == true;
+            }
+            catch { return false; }
         }
 
         /// <summary>

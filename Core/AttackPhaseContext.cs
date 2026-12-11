@@ -50,6 +50,9 @@ namespace CompanionAI_v3.Core
         /// </summary>
         public bool HasPendingMove;
 
+        /// <summary>공격 계획을 검증할 이동 목적지.</summary>
+        public UnityEngine.Vector3? PendingMoveDestination;
+
         /// <summary>
         /// 이동으로 공격 문제를 해결할 수 있는지 판단
         /// ★ v3.8.72: HittableMismatch도 이동 후보 (새 위치에서 LoS 확보 가능)
