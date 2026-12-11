@@ -13,9 +13,9 @@ using MSController = CompanionAI_v3.MachineSpirit.MachineSpirit;
 namespace CompanionAI_v3
 {
     /// <summary>
-    /// CompanionAI v3.0 - 완전히 재설계된 동료 AI 시스템
+    /// CompanionAI v3.0 - полностью переработанная система ИИ спутников
     ///
-    /// 핵심 원칙: TurnPlanner가 모든 결정, 게임은 실행만
+    /// Основной принцип: TurnPlanner принимает все решения, игра только исполняет их
     /// </summary>
     public static class Main
     {
@@ -26,7 +26,7 @@ namespace CompanionAI_v3
         private static Harmony _harmony;
 
         /// <summary>
-        /// 모드 로드 진입점
+        /// Точка входа при загрузке мода
         /// </summary>
         public static bool Load(UnityModManager.ModEntry modEntry)
         {
@@ -35,40 +35,39 @@ namespace CompanionAI_v3
             modEntry.OnGUI = OnGUI;
             modEntry.OnSaveGUI = OnSaveGUI;
 
-            // 설정 로드
+            // Загрузка настроек
             ModSettings.Load(modEntry);
 
-            // ★ v3.9.40: 저장된 언어 설정을 Localization에 즉시 반영
-            // (UI를 열기 전에도 올바른 언어로 대사가 출력되도록)
+            // ★ v3.9.40: сразу применяем сохранённый язык
             Localization.CurrentLanguage = ModSettings.Instance.UILanguage;
 
-            // ★ v3.5.96: PerSaveSettings에 모드 경로 설정
+            // ★ v3.5.96: задаём путь для PerSaveSettings
             PerSaveSettings.SetModPath(modEntry.Path);
 
-            // ★ v3.1.30: Response Curves 초기화
+            // ★ v3.1.30: инициализируем Response Curves
             CurvePresets.Initialize();
 
-            // ★ v3.9.36: 대사 JSON 로드 (없으면 기본값 내보내기)
+            // ★ v3.9.36: загружаем JSON диалогов (или создаём стандартный файл)
             DialogueLocalization.LoadFromJson(modEntry.Path);
 
-            // ★ v3.48.0: Tactical Narrator 대사 JSON 로드
+            // ★ v3.48.0: загружаем реплики Tactical Narrator
             Diagnostics.TacticalDialogueDB.LoadFromJson(modEntry.Path);
 
-            // ★ v3.48.0: TacticalOverlay IMGUI 렌더러 초기화 (구 DirectiveOverlay 대체)
+            // ★ v3.48.0: инициализируем IMGUI TacticalOverlay
             DirectiveOverlayUI.Initialize();
 
-            // ★ Tactical Memory 초기화 (전투 간 전술 기억)
+            // ★ Инициализируем Tactical Memory
             Planning.LLM.TacticalMemory.Initialize(modEntry.Path);
 
-            // ★ Skill Effect Cache 초기화 (LLM 스킬 효과 인식)
+            // ★ Инициализируем Skill Effect Cache
             MachineSpirit.CoroutineRunner.Start(
                 Planning.LLM.AbilityEffectCache.Initialize(modEntry.Path));
 
-            // ★ v3.52.0: Machine Spirit 초기화
+            // ★ v3.52.0: инициализируем Machine Spirit
             MSController.Initialize();
 
-            // ★ v3.112.3: 게임 종료 시 Ollama 모델 VRAM 해제 보장.
-            // UMM OnToggle 은 mod 비활성 시에만 호출됨 — 실제 게임 종료 경로는 별도 훅 필요.
+            // ★ v3.112.3: выгружаем модели Ollama при завершении игры.
+            // Отключение мода через UMM не покрывает все пути закрытия игры.
             UnityEngine.Application.quitting += OnGameQuitting;
 
             Log.Engine.Info("CompanionAI v3.0 loaded successfully");
@@ -76,8 +75,9 @@ namespace CompanionAI_v3
         }
 
         /// <summary>
-        /// ★ v3.112.3: Unity 게임 종료 직전 호출 — Ollama 모델 언로드 요청.
-        /// MSController.Shutdown() 은 idempotent (Warmup._warmedModels.Clear 내부) → 이중 호출 안전.
+        /// ★ v3.112.3: вызывается перед завершением Unity — запрашивает выгрузку моделей Ollama.
+        /// MSController.Shutdown() идемпотентен (очищает Warmup._warmedModels),
+        /// поэтому повторный вызов безопасен.
         /// </summary>
         private static void OnGameQuitting()
         {
@@ -93,73 +93,94 @@ namespace CompanionAI_v3
         }
 
         /// <summary>
-        /// 모드 활성화/비활성화
+        /// Включение/выключение мода. Каждый teardown-шаг изолирован, чтобы сбой одной
+        /// подсистемы не оставлял Harmony-патчи или остальные подписки активными.
         /// </summary>
         private static bool OnToggle(UnityModManager.ModEntry modEntry, bool value)
         {
-            Enabled = value;
-
             if (value)
             {
+                if (Enabled) return true;
+
                 try
                 {
                     _harmony = new Harmony(modEntry.Info.Id);
                     _harmony.PatchAll(Assembly.GetExecutingAssembly());
 
-                    // ★ v3.5.95: private 메서드 수동 패치 (세이브/로드)
+                    // ★ v3.5.95: private-методы сохранения/загрузки
                     SaveLoadPatch.ApplyManualPatches(_harmony);
 
                     Log.Engine.Info("Harmony patches applied");
 
-                    // ★ v3.0.76: 게임 턴 이벤트 구독
+                    // ★ v3.0.76: подписываемся на события хода
                     TurnEventHandler.Instance.Subscribe();
-                    // ★ v3.117.12: 친선 사격 진단 (게임 native IWarhammerAttackHandler)
+                    // ★ v3.117.12: диагностика friendly fire
                     Diagnostics.FriendlyFireDetector.Instance.Subscribe();
+
+                    // Считаем мод включённым только после успешного завершения setup.
+                    Enabled = true;
                 }
                 catch (Exception ex)
                 {
-                    Log.Engine.Error($"Failed to apply patches: {ex.Message}");
+                    Enabled = false;
+                    Log.Engine.Error($"Failed to enable mod; rolling back partial setup: {ex.Message}");
+
+                    // PatchAll/подписка могут завершиться частично. Всегда откатываем то,
+                    // что успело примениться, прежде чем сообщить UMM о неудаче.
+                    RunCleanup("unsubscribe friendly-fire diagnostics after failed enable",
+                        () => Diagnostics.FriendlyFireDetector.Instance.Unsubscribe());
+                    RunCleanup("unsubscribe turn events after failed enable",
+                        () => TurnEventHandler.Instance.Unsubscribe());
+                    RunCleanup("remove Harmony patches after failed enable",
+                        () => _harmony?.UnpatchAll(modEntry.Info.Id));
+                    _harmony = null;
                     return false;
                 }
             }
             else
             {
-                try
-                {
-                    // ★ v3.0.76: 게임 턴 이벤트 구독 해제
-                    TurnEventHandler.Instance.Unsubscribe();
-                    // ★ v3.117.12: 친선 사격 진단 구독 해제
-                    Diagnostics.FriendlyFireDetector.Instance.Unsubscribe();
-
-                    // ★ v3.46.0: DirectiveOverlay 정리
-                    DirectiveOverlayUI.Destroy();
-
-                    // ★ v3.52.0: Machine Spirit 정리
-                    MSController.Shutdown();
-
-                    _harmony?.UnpatchAll(modEntry.Info.Id);
-                    Log.Engine.Info("Harmony patches removed");
-                }
-                catch (Exception ex)
-                {
-                    Log.Engine.Error($"Failed to remove patches: {ex.Message}");
-                }
+                // Сначала обновляем публичное состояние, затем независимо очищаем подсистемы.
+                Enabled = false;
+                RunCleanup("unsubscribe turn events",
+                    () => TurnEventHandler.Instance.Unsubscribe());
+                RunCleanup("unsubscribe friendly-fire diagnostics",
+                    () => Diagnostics.FriendlyFireDetector.Instance.Unsubscribe());
+                RunCleanup("destroy directive overlay",
+                    () => DirectiveOverlayUI.Destroy());
+                RunCleanup("shut down Machine Spirit",
+                    () => MSController.Shutdown());
+                RunCleanup("remove Harmony patches",
+                    () => _harmony?.UnpatchAll(modEntry.Info.Id));
+                _harmony = null;
+                Log.Engine.Info("Harmony patches removed");
             }
 
             return true;
         }
 
+        private static void RunCleanup(string operation, Action cleanup)
+        {
+            try
+            {
+                cleanup();
+            }
+            catch (Exception ex)
+            {
+                Log.Engine.Error($"Failed to {operation}: {ex.Message}");
+            }
+        }
+
         /// <summary>
-        /// GUI 렌더링
+        /// Отрисовка GUI
         /// </summary>
         private static void OnGUI(UnityModManager.ModEntry modEntry)
         {
             MainUI.OnGUI();
-            // ChatWindow는 CoroutineRunner.OnGUI()에서 독립 렌더링 (UMM 설정 밖에서도 동작)
+            // ChatWindow отображается независимо от окна настроек UMM через CoroutineRunner.OnGUI().
         }
 
         /// <summary>
-        /// 설정 저장
+        /// Сохранение настроек
         /// </summary>
         private static void OnSaveGUI(UnityModManager.ModEntry modEntry)
         {
@@ -169,16 +190,13 @@ namespace CompanionAI_v3
         #region Logging
 
         /// <summary>
-        /// 디버그 로깅 활성화 여부 (호출자 측 가드용).
-        /// Log.&lt;Cat&gt;.Debug($"...") 호출 전에 이 프로퍼티로 가드하면
-        /// 디버그 모드 OFF 시 $"..." 문자열 할당 자체를 방지.
+        /// Включён ли debug-логгинг (для guards на стороне вызывающего кода).
         /// </summary>
         public static bool IsDebugEnabled =>
             ModSettings.Instance?.EnableDebugLogging ?? false;
 
-        // ★ Phase 2 (commit 7193d64): Main.Log/LogDebug/LogWarning/LogError 메서드는
-        // Logging/Log.cs 의 Log.<Category>.<Level> 로 이전됨. IsDebugEnabled 는
-        // 외부 게이팅 가드 패턴 보존 위해 유지.
+        // Main.Log/LogDebug/LogWarning/LogError перенесены в Logging/Log.cs.
+        // IsDebugEnabled сохранён для совместимости с шаблоном вызовов с guard.
 
         #endregion
     }
